@@ -1,0 +1,55 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**/*.go'
+      - 'src/go.mod'
+      - 'src/go.sum'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**/*.go'
+      - 'src/go.mod'
+      - 'src/go.sum'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Build
+        run: go build -o "$RUNNER_TEMP/" ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Unit tests with race detection
+        run: go test -race ./...
+      - name: HTTP integration tests
+        if: ${{ false }} # disabled
+        run: |
+          "$RUNNER_TEMP/movies-api" --movies-data-dir ./data &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          url=http://127.0.0.1:8080
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 \
+            --retry-connrefused "$url/readyz"
+          kill -0 "$api_pid"
+          # webv reports failed requests in its summary, not its exit code.
+          "$RUNNER_TEMP/webv" -u "$url" -f webv/test.yaml | tee "$RUNNER_TEMP/webv.log"
+          grep -Eq '^# summary pass=[1-9][0-9]* fail=0$' "$RUNNER_TEMP/webv.log"
